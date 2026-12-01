@@ -791,6 +791,90 @@
   </div>
 </footer>
 
-<script src="script.js" defer></script>
+<script>
+(() => {
+'use strict';
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const BASE = document.title;
+const SLOTS = /^(hero|founder|food|grocery|health|education|mission|about|logo|favicon|og-image)$/i; // fixed spots on the site
+const IMG = /\.(jpe?g|png|webp|avif|gif)$/i;
+const RANK = ['jpg', 'jpeg', 'png', 'avif', 'gif', 'webp']; // webp last: shipped defaults, so your own upload wins
+const enc = p => p.split('/').map(encodeURIComponent).join('/');
+const stem = f => f.split('/').pop().replace(/\.[^.]+$/, '');
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const caption = f => { const c = stem(f).replace(/^\d+[-_.\s]*/, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_]+/g, ' ').replace(/\s*\d+$/, '').trim();
+  return !c || /^(img|dsc|pxl|image|photo|whatsapp)/i.test(c) ? 'Our Work' : c.replace(/\b\w/g, m => m.toUpperCase()); };
+
+/* ── navigation (hash routes: #about, #gallery …) ── */
+const pages = $$('.page'), ids = pages.map(p => p.id.slice(5));
+const burger = $('#hamburger'), mnav = $('#mobileNav');
+let first = true;
+const setNav = o => { mnav.classList.toggle('open', o); burger.classList.toggle('open', o); burger.setAttribute('aria-expanded', o); };
+function route() {
+  let id = location.hash.slice(1);
+  if (!ids.includes(id)) { if (!first) return; id = 'home'; }
+  pages.forEach(p => p.classList.toggle('active', p.id === 'page-' + id));
+  $$('.nav-links a[id^=nav-]').forEach(a => a.classList.toggle('active', a.id === 'nav-' + id));
+  document.title = (id === 'home' ? '' : id[0].toUpperCase() + id.slice(1) + ' – ') + BASE;
+  setNav(false);
+  if (!first) { scrollTo(0, 0); $('#main').focus({ preventScroll: true }); }
+  first = false;
+}
+addEventListener('hashchange', route); route();
+burger.addEventListener('click', () => setNav(!mnav.classList.contains('open')));
+mnav.addEventListener('click', e => e.target.closest('a') && setNav(false));
+addEventListener('keydown', e => e.key === 'Escape' && setNav(false));
+addEventListener('resize', () => innerWidth > 920 && setNav(false));
+
+/* ── images: named spots + auto gallery ── */
+function applySlots(files) {
+  const best = {};
+  files.forEach(f => { const s = stem(f).toLowerCase(), r = RANK.indexOf(f.split('.').pop().toLowerCase());
+    if (r < 0 || !SLOTS.test(s)) return;
+    const score = r + f.split('/').length * 10;
+    if (!best[s] || score < best[s].score) best[s] = { f, score }; });
+  $$('img[data-asset]').forEach(i => { const b = best[i.dataset.asset]; if (b && i.getAttribute('src') !== enc(b.f)) i.src = enc(b.f); });
+}
+let lastKey = '';
+function renderGallery(files) {
+  const list = files.filter(f => IMG.test(f) && !SLOTS.test(stem(f)) && !/(^|\/)[._]/.test(f))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+  const key = list.join('|'); if (key === lastKey) return; lastKey = key;
+  $$('[data-gallery]').forEach(g => { const n = +g.dataset.limit || list.length;
+    g.innerHTML = list.slice(0, n).map(f => `<figure class="gallery-item" tabindex="0"><img src="${enc(f)}" alt="${esc(caption(f))}" loading="lazy" decoding="async"><figcaption class="gallery-overlay"><span>${esc(caption(f))}</span></figcaption></figure>`).join(''); });
+}
+const apply = f => { applySlots(f); renderGallery(f); };
+const getJSON = async (u, ms = 5000) => { const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
+  try { const r = await fetch(u, { signal: c.signal }); if (!r.ok) throw 0; return await r.json(); } finally { clearTimeout(t); } };
+
+async function listRepo() { // lists files straight from GitHub, so uploads appear without editing anything
+  const m = ($('meta[name=github-repo]') || {}).content || '';
+  let [or, ref] = m.split('@'), [o, r] = or ? or.split('/') : [];
+  if (!o && /\.github\.io$/.test(location.hostname)) { o = location.hostname.split('.')[0]; const s = location.pathname.split('/')[1]; r = s && !/\.html?$/.test(s) ? s : o + '.github.io'; }
+  if (!o || !r) return null;
+  const get = p => getJSON(`https://api.github.com/repos/${o}/${r}/contents/${p}${ref ? '?ref=' + ref : ''}`);
+  const root = await get(''), out = root.filter(e => e.type === 'file').map(e => e.path);
+  const dirs = root.filter(e => e.type === 'dir' && !/^[._]|node_modules/.test(e.name)).slice(0, 5);
+  (await Promise.all(dirs.map(d => get(enc(d.path)).catch(() => [])))).forEach(l => out.push(...l.filter(e => e.type === 'file').map(e => e.path)));
+  return out;
+}
+(async () => {
+  try { apply(await getJSON('assets.json')); } catch (e) {}           // instant: list shipped with the site
+  let files; try { const c = JSON.parse(localStorage.getItem('baji-files')); if (c && Date.now() - c.t < 3e5) files = c.f; } catch (e) {}
+  if (!files) { files = await listRepo().catch(() => null); if (files) try { localStorage.setItem('baji-files', JSON.stringify({ t: Date.now(), f: files })); } catch (e) {} }
+  if (files) apply(files);                                              // fresh: reflects new uploads
+})();
+document.addEventListener('error', e => { const i = e.target; if (i.tagName !== 'IMG') return;
+  const g = i.closest('.gallery-item'); if (g) g.remove(); else if (i.dataset.asset) i.classList.add('img-missing'); }, true);
+document.addEventListener('load', e => e.target.classList && e.target.classList.remove('img-missing'), true);
+
+/* ── gallery lightbox ── */
+const dlg = document.createElement('dialog'); dlg.className = 'lightbox'; dlg.innerHTML = '<img alt=""><p></p>'; document.body.append(dlg);
+dlg.addEventListener('click', () => dlg.close());
+const view = el => { const i = $('img', el); dlg.firstChild.src = i.currentSrc || i.src; dlg.firstChild.alt = i.alt; dlg.lastChild.textContent = i.alt; dlg.showModal(); };
+document.addEventListener('click', e => { const t = e.target.closest('.gallery-item'); if (t) view(t); });
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.classList && e.target.classList.contains('gallery-item')) view(e.target); });
+})();
+</script>
 </body>
 </html>
